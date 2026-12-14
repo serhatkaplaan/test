@@ -1,0 +1,107 @@
+
+name: Nova AI - ZIP to APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Find and extract ZIP
+        shell: bash
+        run: |
+          ZIP_FILE=$(find "$GITHUB_WORKSPACE" -maxdepth 2 -type f -iname "*.zip" | head -n 1)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "HATA: Proje ZIP dosyası bulunamadı."
+            exit 1
+          fi
+
+          echo "ZIP bulundu: $ZIP_FILE"
+
+          mkdir -p "$RUNNER_TEMP/project"
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/project"
+
+          echo "ZIP içeriği:"
+          find "$RUNNER_TEMP/project" -maxdepth 4 -type f | head -200
+
+      - name: Locate Gradle project
+        shell: bash
+        run: |
+          ROOT="$RUNNER_TEMP/project"
+
+          SETTINGS=$(find "$ROOT" -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            | head -n 1)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "HATA: settings.gradle bulunamadı."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Gradle projesi: $PROJECT_DIR"
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build APK with Gradle
+        run: |
+          cd "$PROJECT_DIR"
+
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon --stacktrace assembleDebug
+          else
+            gradle --no-daemon --stacktrace assembleDebug
+          fi
+
+      - name: Find APK
+        shell: bash
+        run: |
+          APK=$(find "$PROJECT_DIR" -type f -path "*/build/outputs/apk/*/*.apk" | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "HATA: APK oluşturulamadı."
+            exit 1
+          fi
+
+          echo "APK bulundu: $APK"
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovaAI-APK
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
+          retention-days: 7
